@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pedido Online - Pizzaria (Público)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>.small{font-size:.9rem}</style>
+</head>
+<body class="bg-gray-50 p-6">
+  <div class="max-w-2xl mx-auto bg-white p-6 rounded shadow">
+    <h1 class="text-2xl font-bold mb-4">Peça Online - Pizzaria</h1>
+
+    <div id="menu" class="space-y-3 mb-4">
+      <!-- O menu pode ser gerado dinamicamente; por simplicidade incluí exemplos. -->
+      <div class="flex justify-between items-center p-3 border rounded">
+        <div>
+          <div class="font-semibold">Calabresa</div>
+          <div class="text-xs text-gray-600">Tradicional</div>
+        </div>
+        <div>
+          <div class="font-bold">R$ 45,00</div>
+          <button data-name="Calabresa" data-price="45" class="addBtn mt-2 bg-orange-600 text-white px-3 py-1 rounded">Adicionar</button>
+        </div>
+      </div>
+
+      <div class="flex justify-between items-center p-3 border rounded">
+        <div>
+          <div class="font-semibold">Água 500ml</div>
+          <div class="text-xs text-gray-600">Bebida</div>
+        </div>
+        <div>
+          <div class="font-bold">R$ 2,50</div>
+          <button data-name="Água 500ml" data-price="2.5" class="addBtn mt-2 bg-orange-600 text-white px-3 py-1 rounded">Adicionar</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="bg-gray-50 p-3 rounded mb-4">
+      <h2 class="font-semibold">Carrinho</h2>
+      <div id="cartList" class="mt-2 small text-gray-700">Carrinho vazio</div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-2 mb-4">
+      <input id="cliente" placeholder="Nome do cliente" class="p-2 border rounded" />
+      <input id="telefone" placeholder="Telefone" class="p-2 border rounded" />
+      <input id="endereco" placeholder="Endereço" class="p-2 border rounded md:col-span-2" />
+    </div>
+
+    <div class="flex gap-2">
+      <button id="submitOrder" class="bg-green-600 text-white px-4 py-2 rounded">Enviar Pedido</button>
+      <div id="status" class="text-sm text-gray-600 self-center"></div>
+    </div>
+
+    <div class="text-xs text-gray-500 mt-4">
+      Observação técnica: ao enviar, este site grava o pedido em localStorage (chave publicNewOrder + timestamp). O painel administrativo (sistema-gestao-pizzaria.html) escuta eventos de storage e permitirá importar o pedido automaticamente.
+    </div>
+  </div>
+
+  <script>
+    // Simple client-side cart + public order push to localStorage
+    const cart = [];
+    function renderCart() {
+      const el = document.getElementById('cartList');
+      if (cart.length === 0) { el.innerText = 'Carrinho vazio'; return; }
+      el.innerHTML = cart.map(i => `<div class="flex justify-between mb-1"><div>${i.qty}x ${i.name}</div><div>R$ ${(i.price * i.qty).toFixed(2)}</div></div>`).join('') + `<div class="mt-2 font-bold">Total: R$ ${cart.reduce((s,i)=>s+i.price*i.qty,0).toFixed(2)}</div>`;
+    }
+
+    document.querySelectorAll('.addBtn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const name = btn.dataset.name;
+        const price = Number(btn.dataset.price);
+        const found = cart.find(c=>c.name===name);
+        if (found) found.qty++;
+        else cart.push({ name, price, qty:1 });
+        renderCart();
+      });
+    });
+
+    document.getElementById('submitOrder').addEventListener('click', () => {
+      const cliente = document.getElementById('cliente').value.trim();
+      const telefone = document.getElementById('telefone').value.trim();
+      const endereco = document.getElementById('endereco').value.trim();
+      if (!cliente || cart.length === 0 || !endereco) { alert('Preencha nome, endereço e adicione itens ao carrinho'); return; }
+      const order = {
+        cliente, telefone, endereco, produtos: cart.map(i=>({ nome:i.name, quantidade:i.qty, preco:i.price })), total: cart.reduce((s,i)=>s+i.price*i.qty,0)
+      };
+      // Save to localStorage for admin app to consume
+      localStorage.setItem('publicNewOrder', JSON.stringify(order));
+      // toggle timestamp key to trigger storage events in other windows
+      localStorage.setItem('publicNewOrderTimestamp', Date.now().toString());
+      document.getElementById('status').innerText = 'Pedido enviado! Aguardando confirmação.';
+      // clear cart
+      cart.length = 0;
+      renderCart();
+      document.getElementById('cliente').value = '';
+      document.getElementById('telefone').value = '';
+      document.getElementById('endereco').value = '';
+    });
+
+    renderCart();
+  </script>
+</body>
+</html>

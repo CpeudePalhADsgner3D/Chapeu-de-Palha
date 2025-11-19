@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sistema PDV + Delivery - Gestão Completa (v4.5)</title>
+
+  <!-- Dependências (CDN) -->
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
+  <style>
+    @media print { body * { visibility: hidden } .print-area, .print-area * { visibility: visible } .print-area { position:absolute; left:0; top:0; width:100% } .no-print { display:none !important } }
+    @keyframes slideIn { from { opacity:0; transform:translateY(-8px) } to { opacity:1; transform:none } }
+    .animate-slide { animation: slideIn .24s ease-out; }
+    .modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:60; padding:16px; }
+    .modal-content { background:#fff; border-radius:10px; width:100%; max-width:980px; max-height:90vh; overflow:auto; box-shadow:0 10px 30px rgba(0,0,0,.2); }
+    .notification { position:fixed; top:16px; right:16px; z-index:200; }
+    .small { font-size:.85rem }
+  </style>
+</head>
+<body class="bg-gray-100 text-gray-800 antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    /* ======================
+       UTILITÁRIOS
+       ====================== */
+    const formatCurrency = (v) => Number(v || 0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const Icon = ({ d, className='w-5 h-5' }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={d}></path></svg>;
+
+    const convertToBase = (baseUnit, unitInserted, qty) => {
+      const q = Number(qty) || 0;
+      if (baseUnit === 'kg') {
+        if (unitInserted === 'g') return q/1000;
+        if (unitInserted === 'kg') return q;
+        return q;
+      } else {
+        // base is unidade
+        return q;
+      }
+    };
+
+    /* Notification */
+    function Notification({ message, type='info', onClose }) {
+      useEffect(() => { const t = setTimeout(onClose, 3200); return () => clearTimeout(t) }, []);
+      const colors = { success:'bg-green-500', error:'bg-red-500', info:'bg-blue-500', warning:'bg-yellow-500' };
+      return (
+        <div className={`notification ${colors[type]} text-white px-4 py-2 rounded shadow`} role="status">
+          <div className="flex items-center gap-3"><Icon d="M5 13l4 4L19 7" /><div className="font-semibold small">{message}</div></div>
+        </div>
+      );
+    }
+
+    function Modal({ isOpen, onClose, title, children }) {
+      if (!isOpen) return null;
+      return (
+        <div className="modal-overlay" onClick={onClose}>
+          <div className="modal-content" onClick={e=>e.stopPropagation()}>
+            <div className="p-4 border-b flex justify-between items-center">
+              <h3 className="text-lg font-bold">{title}</h3>
+              <button onClick={onClose} className="text-gray-600"><Icon d="M6 18L18 6M6 6l12 12" /></button>
+            </div>
+            <div className="p-4">{children}</div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ======================
+       APLICATIVO PRINCIPAL
+       ====================== */
+    function App() {
+      // Global state
+      const [notification, setNotification] = useState(null);
+      const [currentUser, setCurrentUser] = useState(null);
+      const [activeTab, setActiveTab] = useState('login');
+      const [activityLog, setActivityLog] = useState([]);
+
+      // Demo users
+      const [users, setUsers] = useState([
+        { id:1, username:'admin', password:'admin123', name:'Administrador', role:'Admin' },
+        { id:2, username:'operador', password:'oper123', name:'Operador', role:'Operador' }
+      ]);
+
+      // Ingredients (supports baseUnit 'kg' or 'unidade')
+      const [ingredientPrices, setIngredientPrices] = useState({
+        'Farinha de Trigo':{pricePerBase:4.5, baseUnit:'kg', estoque:50, estoqueMin:10, fornecedor:'Distribuidora ABC'},
+        'Molho de Tomate':{pricePerBase:8.5, baseUnit:'kg', estoque:30, estoqueMin:10, fornecedor:'Distribuidora ABC'},
+        'Mussarela':{pricePerBase:49.99, baseUnit:'kg', estoque:30, estoqueMin:10, fornecedor:'Laticínios XYZ'},
+        'Água 500ml':{pricePerBase:2.0, baseUnit:'unidade', estoque:200, estoqueMin:20, fornecedor:'Bebidas SA'},
+        // ... (você pode adicionar/editar)
+      });
+
+      // Products (simplified initial set; can import complete JSON)
+      const [pizzaRecipes, setPizzaRecipes] = useState([
+        { id:1, nome:'Calabresa', categoria:'Tradicional', precoVenda:45, tempoPreparo:15, ativo:true, ingredientes:[
+          {nome:'Molho de Tomate', quantidade:80, unidade:'g'},
+          {nome:'Mussarela', quantidade:200, unidade:'g'},
+          {nome:'Calabresa', quantidade:150, unidade:'g'}
+        ]},
+        { id:2003, nome:'Água 500ml', categoria:'Bebida', precoVenda:2.5, tempoPreparo:0, ativo:true, ingredientes:[{nome:'Água 500ml', quantidade:1, unidade:'unidade'}]}
+      ]);
+
+      // Sales, customers, orders, expenses
+      const [sales, setSales] = useState([]);
+      const [customers, setCustomers] = useState([]);
+      const [deliveryOrders, setDeliveryOrders] = useState([]);
+      const [expenses, setExpenses] = useState([]);
+      const [promotions, setPromotions] = useState([]);
+      const [markup, setMarkup] = useState(180);
+      const [taxaEntrega, setTaxaEntrega] = useState(5.00);
+
+      // --- CAPEX (investimentos) state with ability to register parcels and undo them
+      const initialCapex = [
+        { id:'capex-1', nome:'Forno', valor:1698.00, parcelas:12, parcelaValor:141.50, condicao:'12x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-2', nome:'Utensílios', valor:3359.26, parcelas:12, parcelaValor:280.14, condicao:'12x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-3', nome:'Maquininha point 3', valor:139.90, parcelas:12, parcelaValor:11.76, condicao:'12x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-4', nome:'Maquininha point 2', valor:89.90, parcelas:12, parcelaValor:7.49, condicao:'12x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-5', nome:'Mesa', valor:690.12, parcelas:12, parcelaValor:57.51, condicao:'12x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-6', nome:'Utensílios Mega 20', valor:501.06, parcelas:6, parcelaValor:83.51, condicao:'6x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-7', nome:'Embalagens', valor:387.48, parcelas:6, parcelaValor:64.58, condicao:'6x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-8', nome:'Atacadão', valor:92.70, parcelas:3, parcelaValor:30.90, condicao:'3x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-9', nome:'Mix Matheus', valor:112.28, parcelas:2, parcelaValor:56.14, condicao:'2x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-10', nome:'Termômetro/Comandeira', valor:102.28, parcelas:1, parcelaValor:102.28, condicao:'1x', paid:false, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-11', nome:'Frete forno', valor:190.00, parcelas:1, parcelaValor:190.00, condicao:'À vista', paid:true, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-12', nome:'Identidade visual e Marketing 1 mês', valor:1234.00, parcelas:1, parcelaValor:1234.00, condicao:'À vista', paid:true, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-13', nome:'Embalagens (extra)', valor:90.00, parcelas:1, parcelaValor:90.00, condicao:'À vista', paid:true, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-14', nome:'Manteiga', valor:35.00, parcelas:1, parcelaValor:35.00, condicao:'À vista', paid:true, registeredToExpenses:false, generatedExpenseIds:[] },
+        { id:'capex-15', nome:'Lanchonete', valor:40.00, parcelas:1, parcelaValor:40.00, condicao:'À vista', paid:true, registeredToExpenses:false, generatedExpenseIds:[] },
+      ];
+      const [capexPurchases, setCapexPurchases] = useState(initialCapex);
+
+      // load/save localStorage
+      useEffect(() => {
+        const saved = localStorage.getItem('pizzaSystemDataV45');
+        if (saved) {
+          try {
+            const data = JSON.parse(saved);
+            if (data.ingredientPrices) setIngredientPrices(data.ingredientPrices);
+            if (data.pizzaRecipes) setPizzaRecipes(data.pizzaRecipes);
+            if (data.sales) setSales(data.sales);
+            if (data.customers) setCustomers(data.customers);
+            if (data.deliveryOrders) setDeliveryOrders(data.deliveryOrders);
+            if (data.expenses) setExpenses(data.expenses);
+            if (data.capexPurchases) setCapexPurchases(data.capexPurchases);
+            if (data.activityLog) setActivityLog(data.activityLog);
+          } catch (e) { console.warn('localstorage parse err', e); }
+        }
+      }, []);
+
+      useEffect(() => {
+        const data = { ingredientPrices, pizzaRecipes, sales, customers, deliveryOrders, expenses, capexPurchases, activityLog };
+        localStorage.setItem('pizzaSystemDataV45', JSON.stringify(data));
+      }, [ingredientPrices, pizzaRecipes, sales, customers, deliveryOrders, expenses, capexPurchases, activityLog]);
+
+      // notifications/logging
+      const showNotification = (msg, type='info') => setNotification({ message: msg, type });
+      const logActivity = (action, details) => setActivityLog(prev => [{ id: Date.now(), action, details, user: currentUser?.username || 'Sistema', timestamp: new Date().toISOString()}, ...prev].slice(0,200));
+
+      // cost calc
+      const calculateIngredientCost = (name, qty, unit) => {
+        const ing = ingredientPrices[name];
+        if (!ing) return 0;
+        const base = convertToBase(ing.baseUnit, unit, qty);
+        return (Number(ing.pricePerBase) || 0) * base;
+      };
+      const calculatePizzaCost = (p) => {
+        const c = (p.ingredientes || []).reduce((s, i) => s + calculateIngredientCost(i.nome, i.quantidade, i.unidade), 0);
+        return c + 2.5 + 1.5 + 0.8;
+      };
+
+      // expenses / capex management
+      const addExpense = (expense) => setExpenses(prev => [{ id: Date.now(), ...expense }, ...prev]);
+      const addCapex = (cap) => {
+        const newCap = { ...cap, id: 'capex-' + Date.now(), registeredToExpenses:false, generatedExpenseIds:[] };
+        setCapexPurchases(prev => [newCap, ...prev]);
+        showNotification('Investimento cadastrado', 'success');
+        logActivity('Capex cadastrado', cap.nome);
+      };
+
+      // register capex as monthly expenses - will store created expense ids into capex.generatedExpenseIds
+      const registerCapexToExpenses = (capexId, startDateStr = null) => {
+        const cap = capexPurchases.find(c => c.id === capexId);
+        if (!cap) { showNotification('Investimento não encontrado', 'error'); return; }
+        if (cap.registeredToExpenses) { showNotification('Parcelas já foram geradas para este investimento', 'warning'); return; }
+        const parcelas = Number(cap.parcelas) || 1;
+        const valorParcela = Number(cap.parcelaValor) || Number((cap.valor/parcelas).toFixed(2));
+        const startDate = startDateStr ? new Date(startDateStr) : new Date();
+        const generatedIds = [];
+        for (let i = 0; i < parcelas; i++) {
+          const d = new Date(startDate.getFullYear(), startDate.getMonth() + i, startDate.getDate());
+          const expense = { id: 'exp-' + (Date.now() + i), descricao:`${cap.nome} - Parcela ${i+1}/${parcelas}`, valor: Number(valorParcela.toFixed(2)), data: d.toISOString().split('T')[0], categoria:'Capex' };
+          setExpenses(prev => [expense, ...prev]); // will push duplicates if looped, but acceptable
+          generatedIds.push(expense.id);
+        }
+        // mark capex
+        setCapexPurchases(prev => prev.map(c => c.id === capexId ? { ...c, registeredToExpenses:true, generatedExpenseIds: generatedIds } : c));
+        showNotification(`Parcelas geradas: ${parcelas}`, 'success');
+        logActivity('Capex -> despesas', cap.nome);
+      };
+
+      // UNDO: remover parcelas geradas por capex (se gerou por engano)
+      const undoRegisterCapex = (capexId) => {
+        const cap = capexPurchases.find(c=>c.id===capexId);
+        if (!cap) { showNotification('Capex não encontrado', 'error'); return; }
+        if (!cap.registeredToExpenses || !cap.generatedExpenseIds || cap.generatedExpenseIds.length === 0) { showNotification('Nenhuma parcela encontrada para remover', 'warning'); return; }
+        if (!confirm('Remover todas as parcelas (despesas) geradas por este investimento?')) return;
+        const idsToRemove = new Set(cap.generatedExpenseIds);
+        setExpenses(prev => prev.filter(e => !idsToRemove.has(e.id)));
+        setCapexPurchases(prev => prev.map(c => c.id === capexId ? { ...c, registeredToExpenses:false, generatedExpenseIds:[] } : c));
+        showNotification('Parcelas removidas com sucesso', 'success');
+        logActivity('Capex undo', cap.nome);
+      };
+
+      // Sales / PDV minimal functions (used by other tabs)
+      const registerSale = ({ items, pagamento }) => {
+        if (!items || items.length === 0) { showNotification('Carrinho vazio', 'warning'); return null; }
+        const total = items.reduce((s,i)=>s + (i.preco * i.quantidade), 0);
+        const sale = { id: 'sale-' + Date.now(), items, valor: Number(total.toFixed(2)), data: new Date().toISOString(), pagamento };
+        setSales(prev => [sale, ...prev]);
+        showNotification('Venda registrada', 'success');
+        logActivity('Venda', `R$ ${formatCurrency(total)}`);
+        return sale;
+      };
+
+      // PUBLIC DELIVERY integration: listen storage events for public orders
+      useEffect(() => {
+        function onStorage(e) {
+          try {
+            if (e.key === 'publicNewOrderTimestamp') {
+              // read order
+              const orderJson = localStorage.getItem('publicNewOrder');
+              if (!orderJson) return;
+              const order = JSON.parse(orderJson);
+              // prompt admin to import automatically
+              if (confirm(`Novo pedido online recebido de ${order.cliente}. Importar para Delivery?`)) {
+                // create order id and push
+                const newOrder = { ...order, id: 'public-' + Date.now(), numero: deliveryOrders.length + 1, data: new Date().toISOString(), status:'Pendente' };
+                setDeliveryOrders(prev => [newOrder, ...prev]);
+                // clear public order to avoid duplicates
+                localStorage.removeItem('publicNewOrder');
+                localStorage.removeItem('publicNewOrderTimestamp');
+                showNotification('Pedido online importado', 'success');
+                logActivity('Import pedido público', `Pedido #${newOrder.numero}`);
+              }
+            }
+          } catch (err) { console.error('storage handler err', err); }
+        }
+        window.addEventListener('storage', onStorage);
+        return () => window.removeEventListener('storage', onStorage);
+      }, [deliveryOrders]);
+
+      /* ======================
+         UI: Tabs
+         ====================== */
+
+      // Login
+      function LoginTab() {
+        const [user, setUser] = useState('');
+        const [pass, setPass] = useState('');
+        const handleLogin = () => {
+          const u = users.find(x => x.username === user && x.password === pass);
+          if (u) { setCurrentUser(u); setActiveTab('dashboard'); showNotification(`Bem-vindo, ${u.name}`, 'success'); logActivity('Login', u.username); } 
+          else showNotification('Usuário ou senha inválidos', 'error');
+        };
+        return (
+          <div className="min-h-screen flex items-center justify-center p-4">
+            <div className="bg-white p-6 rounded-xl shadow-xl w-full max-w-md">
+              <div className="text-center mb-4"><div className="text-5xl">🍕</div><h1 className="text-2xl font-bold">Sistema PDV + Delivery</h1></div>
+              <div className="space-y-3">
+                <div><label className="text-sm font-semibold">Usuário</label><input value={user} onChange={e=>setUser(e.target.value)} className="w-full p-2 border rounded" /></div>
+                <div><label className="text-sm font-semibold">Senha</label><input type="password" value={pass} onChange={e=>setPass(e.target.value)} className="w-full p-2 border rounded" /></div>
+                <button onClick={handleLogin} className="w-full bg-orange-600 text-white p-2 rounded font-bold">Entrar</button>
+                <div className="text-xs text-gray-500 mt-2">Usuários de teste: admin/admin123 · operador/oper123</div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Dashboard
+      function DashboardTab() {
+        const pedidosPendentes = deliveryOrders.filter(p => p.status === 'Pendente' || p.status === 'Preparando').length;
+        const totalCapexVal = capexPurchases.reduce((s,c)=>s + (Number(c.valor)||0), 0);
+        return (
+          <div className="space-y-6" id="dashboard-content">
+            <div className="flex justify-between items-center">
+              <h2 className="text-2xl font-bold">📊 Dashboard</h2>
+              <div className="flex gap-2">
+                <button onClick={() => window.print()} className="px-3 py-2 bg-gray-600 text-white rounded">Imprimir</button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="p-4 rounded bg-green-50"><div className="text-sm">Vendas</div><div className="text-2xl font-bold">R$ {formatCurrency(sales.reduce((s,x)=>s + x.valor,0))}</div></div>
+              <div className="p-4 rounded bg-red-50"><div className="text-sm">Despesas</div><div className="text-2xl font-bold">R$ {formatCurrency(expenses.reduce((s,x)=>s + (Number(x.valor)||0),0))}</div></div>
+              <div className="p-4 rounded bg-blue-50"><div className="text-sm">Lucro líquido</div><div className="text-2xl font-bold">R$ {formatCurrency(lucroLiquido)}</div></div>
+              <div className="p-4 rounded bg-orange-50"><div className="text-sm">Pedidos Delivery</div><div className="text-2xl font-bold">{pedidosPendentes}</div></div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="bg-white p-4 rounded shadow">
+                <h3 className="font-bold">Investimentos (Capex)</h3>
+                <div className="text-sm mt-2">Total Capex: <strong>R$ {formatCurrency(totalCapexVal)}</strong></div>
+                <div className="text-xs text-gray-500 mt-2">Você pode gerar automaticamente as parcelas como despesas e desfazer essa geração se necessário.</div>
+              </div>
+
+              <div className="bg-white p-4 rounded shadow">
+                <h3 className="font-bold">Atividades</h3>
+                <div className="mt-2 small">
+                  {activityLog.slice(0,6).map(a => <div key={a.id} className="mb-2"><div className="font-semibold">{a.action}</div><div className="text-xs text-gray-600">{a.details}</div></div>)}
+                  {activityLog.length === 0 && <div className="text-sm text-gray-500">Nenhuma atividade</div>}
+                </div>
+              </div>
+
+              <div className="bg-white p-4 rounded shadow">
+                <h3 className="font-bold">Integração Delivery Online</h3>
+                <div className="small mt-2 text-gray-600">Página pública de pedidos: <strong>delivery-public.html</strong>. Pedidos enviados pela página pública geram evento no localStorage — importe-os automaticamente quando o app detectar.</div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Financial tab with capex list + undo
+      function FinancialTab() {
+        const [novaDespesa, setNovaDespesa] = useState({ descricao:'', valor:'', data:new Date().toISOString().split('T')[0], categoria:'Variavel' });
+        const [newCapex, setNewCapex] = useState({ nome:'', valor:'', parcelas:1, parcelaValor:'', condicao:'', paid:false, observacoes:'' });
+
+        useEffect(() => {
+          if (newCapex.valor && newCapex.parcelas) {
+            const v = Number(newCapex.valor) || 0;
+            const p = Number(newCapex.parcelas) || 1;
+            setNewCapex(prev => ({ ...prev, parcelaValor: (v / p).toFixed(2) }));
+          }
+        }, [newCapex.valor, newCapex.parcelas]);
+
+        const addExpenseLocal = () => {
+          if (!novaDespesa.descricao || !novaDespesa.valor) { showNotification('Descrição e valor obrigatórios', 'error'); return; }
+          addExpense(novaDespesa);
+          setNovaDespesa({ descricao:'', valor:'', data:new Date().toISOString().split('T')[0], categoria:'Variavel' });
+        };
+
+        const addCapexLocal = () => {
+          if (!newCapex.nome || !newCapex.valor) { showNotification('Nome e valor obrigatórios', 'error'); return; }
+          addCapex(newCapex);
+          setNewCapex({ nome:'', valor:'', parcelas:1, parcelaValor:'', condicao:'', paid:false, observacoes:'' });
+        };
+
+        return (
+          <div className="space-y-6">
+            <div className="bg-white p-4 rounded shadow">
+              <h3 className="font-bold">Fluxo Financeiro</h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
+                <div className="p-3 bg-green-50 rounded">Receita: R$ {formatCurrency(sales.reduce((s,x)=>s + x.valor,0))}</div>
+                <div className="p-3 bg-red-50 rounded">Despesas: R$ {formatCurrency(expenses.reduce((s,x)=>s + (Number(x.valor)||0),0))}</div>
+                <div className="p-3 bg-blue-50 rounded">Lucro: R$ {formatCurrency(lucroLiquido)}</div>
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded shadow">
+              <h4 className="font-semibold">Adicionar Despesa</h4>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2 mt-2">
+                <input placeholder="Descrição" value={novaDespesa.descricao} onChange={e=>setNovaDespesa({...novaDespesa, descricao:e.target.value})} className="p-2 border rounded"/>
+                <input placeholder="Valor" value={novaDespesa.valor} onChange={e=>setNovaDespesa({...novaDespesa, valor:e.target.value})} className="p-2 border rounded"/>
+                <input type="date" value={novaDespesa.data} onChange={e=>setNovaDespesa({...novaDespesa, data:e.target.value})} className="p-2 border rounded"/>
+                <button onClick={addExpenseLocal} className="bg-red-600 text-white p-2 rounded">Adicionar</button>
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded shadow">
+              <h4 className="font-semibold">Investimentos / CAPEX</h4>
+              <div className="small text-gray-600 mt-2">Adicione bens/compra inicial; gere parcelas como despesas automaticamente; se gerar por engano use "Remover parcelas" para desfazer.</div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 mt-3">
+                <input placeholder="Nome investimento" value={newCapex.nome} onChange={e=>setNewCapex(prev=>({...prev, nome:e.target.value}))} className="p-2 border rounded"/>
+                <input placeholder="Valor total" value={newCapex.valor} onChange={e=>setNewCapex(prev=>({...prev, valor:e.target.value}))} className="p-2 border rounded"/>
+                <input placeholder="Parcelas" type="number" value={newCapex.parcelas} onChange={e=>setNewCapex(prev=>({...prev, parcelas:Number(e.target.value)||1}))} className="p-2 border rounded"/>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 mt-2">
+                <input placeholder="Valor parcela (auto)" value={newCapex.parcelaValor} readOnly className="p-2 border rounded bg-gray-50"/>
+                <input placeholder="Condição" value={newCapex.condicao} onChange={e=>setNewCapex(prev=>({...prev, condicao:e.target.value}))} className="p-2 border rounded"/>
+                <input placeholder="Observações" value={newCapex.observacoes} onChange={e=>setNewCapex(prev=>({...prev, observacoes:e.target.value}))} className="p-2 border rounded"/>
+              </div>
+
+              <div className="mt-2 flex gap-2">
+                <button onClick={addCapexLocal} className="bg-green-600 text-white p-2 rounded">Adicionar Investimento</button>
+                <button onClick={()=>{ setCapexPurchases(initialCapex); showNotification('Lista exemplo recarregada', 'info'); }} className="bg-gray-200 p-2 rounded">Carregar lista exemplo</button>
+              </div>
+
+              <div className="mt-4 space-y-2">
+                {capexPurchases.map(c => (
+                  <div key={c.id} className="p-2 bg-gray-50 rounded flex justify-between items-center">
+                    <div>
+                      <div className="font-semibold">{c.nome} <span className="text-xs text-gray-500">({c.condicao || `${c.parcelas}x`})</span></div>
+                      <div className="text-xs text-gray-600">Total: R$ {formatCurrency(c.valor)} • Parcela: R$ {formatCurrency(c.parcelaValor)}</div>
+                    </div>
+                    <div className="flex gap-2">
+                      {!c.registeredToExpenses ? (
+                        <button onClick={()=>registerCapexToExpenses(c.id)} className="bg-orange-600 text-white p-2 rounded">Gerar parcelas</button>
+                      ) : (
+                        <button onClick={()=>undoRegisterCapex(c.id)} className="bg-red-600 text-white p-2 rounded">Remover parcelas</button>
+                      )}
+                      <button onClick={()=>setCapexPurchases(prev=>prev.filter(x=>x.id!==c.id))} className="text-red-500 p-2 rounded hover:bg-red-50">Excluir</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded shadow">
+              <h4 className="font-semibold">Despesas</h4>
+              <div className="mt-2 space-y-2">
+                {expenses.map(e => (
+                  <div key={e.id} className="p-2 bg-gray-50 rounded flex justify-between items-center">
+                    <div><div className="font-semibold">{e.descricao}</div><div className="text-xs text-gray-600">{e.categoria} • {e.data}</div></div>
+                    <div className="font-bold text-red-600">R$ {formatCurrency(e.valor)}</div>
+                  </div>
+                ))}
+                {expenses.length === 0 && <div className="text-sm text-gray-500">Nenhuma despesa</div>}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Simple Products tab (full editor can be expanded)
+      function ProductsTab() {
+        const [nova, setNova] = useState({ nome:'', categoria:'Tradicional', precoVenda:'', tempoPreparo:15, ingredientes:[] });
+        const [filter, setFilter] = useState('Todas');
+        const categorias = ['Todas', ...new Set(pizzaRecipes.map(p=>p.categoria))];
+
+        const addProduct = () => {
+          if (!nova.nome) { showNotification('Nome é obrigatório', 'error'); return; }
+          const p = { ...nova, id:'prod-'+Date.now(), precoVenda:Number(nova.precoVenda)||0, ativo:true };
+          setPizzaRecipes(prev => [p, ...prev]);
+          setNova({ nome:'', categoria:'Tradicional', precoVenda:'', tempoPreparo:15, ingredientes:[] });
+          showNotification('Produto adicionado', 'success');
+        };
+
+        const produtosFiltrados = filter === 'Todas' ? pizzaRecipes : pizzaRecipes.filter(p=>p.categoria === filter);
+
+        return (
+          <div className="space-y-6">
+            <div className="bg-white p-4 rounded shadow">
+              <h3 className="font-bold">Produtos / Cardápio</h3>
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-2 mt-3">
+                <input placeholder="Nome" value={nova.nome} onChange={e=>setNova({...nova,nome:e.target.value})} className="p-2 border rounded" />
+                <select value={nova.categoria} onChange={e=>setNova({...nova,categoria:e.target.value})} className="p-2 border rounded">
+                  <option>Tradicional</option><option>Premium</option><option>Gourmet</option><option>Doce</option><option>Bebida</option><option>Esfirra</option><option>Adicional</option>
+                </select>
+                <input placeholder="Preço venda" value={nova.precoVenda} onChange={e=>setNova({...nova,precoVenda:e.target.value})} className="p-2 border rounded" />
+                <input type="number" placeholder="Tempo (min)" value={nova.tempoPreparo} onChange={e=>setNova({...nova,tempoPreparo:Number(e.target.value)})} className="p-2 border rounded" />
+                <button onClick={addProduct} className="bg-orange-600 text-white p-2 rounded">Adicionar</button>
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded shadow">
+              <div className="flex justify-between items-center">
+                <div className="flex gap-2 items-center">
+                  {categorias.map(c=> <button key={c} onClick={()=>setFilter(c)} className={`px-3 py-2 rounded ${filter===c?'bg-orange-600 text-white':'bg-gray-200'}`}>{c}</button>)}
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={()=>exportToCSV(pizzaRecipes.map(p=>({nome:p.nome,categoria:p.categoria,precoVenda:p.precoVenda})), 'produtos.csv')} className="bg-green-600 text-white p-2 rounded">Exportar CSV</button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-3">
+                {produtosFiltrados.map(p => (
+                  <div key={p.id} className="p-3 bg-gray-50 rounded">
+                    <div className="font-semibold">{p.nome}</div>
+                    <div className="text-xs text-gray-600">{p.categoria}</div>
+                    <div className="mt-2 font-bold">R$ {formatCurrency(p.precoVenda)}</div>
+                  </div>
+                ))}
+                {produtosFiltrados.length === 0 && <div className="text-sm text-gray-500">Nenhum produto</div>}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Delivery & public orders list
+      function DeliveryTab() {
+        const [filter, setFilter] = useState('');
+        return (
+          <div className="space-y-6">
+            <div className="bg-white p-4 rounded shadow">
+              <h3 className="font-bold">Delivery - Pedidos</h3>
+              <div className="text-sm text-gray-600 mt-1">Pedidos vindos da página pública aparecerão como notificações e podem ser importados automaticamente.</div>
+            </div>
+
+            <div className="bg-white p-4 rounded shadow">
+              <div className="flex justify-between items-center">
+                <div><input placeholder="Buscar cliente / endereco" value={filter} onChange={e=>setFilter(e.target.value)} className="p-2 border rounded" /></div>
+                <div className="flex gap-2">
+                  <button onClick={()=>exportToCSV(deliveryOrders.map(p=>({numero:p.numero,cliente:p.cliente,status:p.status,total:p.total,data:p.data})), 'pedidos.csv')} className="bg-green-600 text-white p-2 rounded">Exportar CSV</button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-3">
+                {deliveryOrders.filter(o => (o.cliente || '').toLowerCase().includes(filter.toLowerCase()) || (o.endereco || '').toLowerCase().includes(filter.toLowerCase())).map(p => (
+                  <div key={p.id} className="p-3 bg-gray-50 rounded">
+                    <div className="flex justify-between"><div className="font-semibold">Pedido #{p.numero}</div><div className="text-xs">{p.status}</div></div>
+                    <div className="text-sm mt-1">{p.cliente} • {p.telefone || ''}</div>
+                    <div className="mt-2 font-bold">R$ {formatCurrency(p.total)}</div>
+                    <div className="mt-2 text-xs text-gray-600">Endereco: {p.endereco || p.enderecoAvulso}</div>
+                  </div>
+                ))}
+                {deliveryOrders.length === 0 && <div className="text-sm text-gray-500">Nenhum pedido</div>}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Minimal Sales tab (PDV)
+      function SalesTab() {
+        const [cart, setCart] = useState([]);
+        const addToCart = (prod) => {
+          const found = cart.find(c=>c.nome===prod.nome);
+          if (found) setCart(prev=>prev.map(i=>i.nome===prod.nome?{...i,quantidade:i.quantidade+1}:i));
+          else setCart(prev=>[...prev,{nome:prod.nome, preco:prod.precoVenda, quantidade:1}]);
+        };
+        const finalize = (pag) => {
+          if (cart.length === 0) { showNotification('Carrinho vazio', 'warning'); return;}
+          registerSale({ items: cart, pagamento: pag });
+          setCart([]);
+        };
+        return (
+          <div className="space-y-6">
+            <div className="bg-white p-4 rounded shadow">
+              <h3 className="font-bold">PDV Rápido</h3>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-3">
+                {pizzaRecipes.filter(p=>p.ativo).slice(0,20).map(prod => (
+                  <button key={prod.id} onClick={()=>addToCart(prod)} className="p-3 bg-orange-100 rounded text-left">
+                    <div className="font-semibold">{prod.nome}</div>
+                    <div className="text-xs text-green-700">R$ {formatCurrency(prod.precoVenda)}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded shadow">
+              <h4 className="font-semibold">Carrinho</h4>
+              <div className="mt-2">
+                {cart.map((it, idx)=>(<div key={it.nome} className="flex justify-between items-center p-2 bg-gray-50 rounded mb-2"><div>{it.quantidade}x {it.nome}</div><div>R$ {formatCurrency(it.preco * it.quantidade)}</div></div>))}
+                <div className="flex gap-2"><button onClick={()=>finalize('Dinheiro')} className="bg-green-600 text-white p-2 rounded">Finalizar (Dinheiro)</button><button onClick={()=>finalize('PIX')} className="bg-blue-600 text-white p-2 rounded">Finalizar (PIX)</button></div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Reports (simple)
+      function ReportsTab() {
+        return (
+          <div className="space-y-6">
+            <div className="bg-white p-4 rounded shadow">
+              <h3 className="font-bold">Relatórios</h3>
+              <div className="text-sm text-gray-600 mt-2">Exporte vendas, despesas e capex.</div>
+              <div className="mt-3 flex gap-2">
+                <button onClick={()=>exportToCSV(sales.map(s=>({id:s.id,data:s.data,valor:s.valor,pagamento:s.pagamento})), 'vendas.csv')} className="bg-green-600 text-white p-2 rounded">Exportar Vendas</button>
+                <button onClick={()=>exportToCSV(expenses.map(e=>({id:e.id,descricao:e.descricao,data:e.data,valor:e.valor,categoria:e.categoria})), 'despesas.csv')} className="bg-red-600 text-white p-2 rounded">Exportar Despesas</button>
+                <button onClick={()=>exportToCSV(capexPurchases.map(c=>({id:c.id,nome:c.nome,valor:c.valor,parcelas:c.parcelas,condicao:c.condicao})), 'capex.csv')} className="bg-gray-600 text-white p-2 rounded">Exportar Capex</button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Settings
+      function SettingsTab() {
+        const [novoMarkup, setNovoMarkup] = useState(markup);
+        const [novaTaxa, setNovaTaxa] = useState(taxaEntrega);
+        const [backupFile, setBackupFile] = useState(null);
+
+        const saveConfig = () => {
+          setMarkup(Number(novoMarkup)||0);
+          setTaxaEntrega(Number(novaTaxa)||0);
+          showNotification('Configurações salvas', 'success');
+        };
+        const importBackup = (file) => {
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = (e) => {
+            try {
+              const data = JSON.parse(e.target.result);
+              if (!confirm('Importar backup sobrescreverá alguns dados. Continuar?')) return;
+              if (data.ingredientPrices) setIngredientPrices(data.ingredientPrices);
+              if (data.pizzaRecipes) setPizzaRecipes(data.pizzaRecipes);
+              if (data.capexPurchases) setCapexPurchases(data.capexPurchases);
+              if (data.expenses) setExpenses(data.expenses);
+              showNotification('Backup importado', 'success');
+              logActivity('Import backup', file.name);
+            } catch (err) { showNotification('Arquivo inválido', 'error'); }
+          };
+          reader.readAsText(file);
+        };
+
+        return (
+          <div className="space-y-6">
+            <div className="bg-white p-4 rounded shadow">
+              <h3 className="font-bold">Configurações</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-3">
+                <div><label className="text-xs">Markup (%)</label><input value={novoMarkup} onChange={e=>setNovoMarkup(e.target.value)} className="p-2 border rounded w-full" /></div>
+                <div><label className="text-xs">Taxa de entrega (R$)</label><input value={novaTaxa} onChange={e=>setNovaTaxa(e.target.value)} className="p-2 border rounded w-full" /></div>
+              </div>
+              <div className="mt-3 flex gap-2"><button onClick={saveConfig} className="bg-blue-600 text-white p-2 rounded">Salvar</button><button onClick={exportBackup} className="bg-green-600 text-white p-2 rounded">Exportar backup</button></div>
+            </div>
+
+            <div className="bg-white p-4 rounded shadow">
+              <h4 className="font-semibold">Importar backup</h4>
+              <div className="mt-2">
+                <input type="file" accept=".json" onChange={e=>importBackup(e.target.files[0])} />
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // Navigation & render
+      if (!currentUser) return <LoginTab />;
+
+      const tabs = [
+        { id:'dashboard', name:'Dashboard' }, { id:'products', name:'Produtos' },
+        { id:'inventory', name:'Estoque' }, { id:'sales', name:'Vendas' },
+        { id:'delivery', name:'Delivery' }, { id:'financial', name:'Financeiro' },
+        { id:'reports', name:'Relatórios' }, { id:'settings', name:'Configurações' }
+      ];
+
+      return (
+        <div className="min-h-screen">
+          {notification && <Notification message={notification.message} type={notification.type} onClose={()=>setNotification(null)} />}
+
+          <div className="bg-gradient-to-r from-orange-600 to-red-600 text-white p-4">
+            <div className="container mx-auto flex justify-between items-center">
+              <div><div className="font-bold text-xl">🍕 PDV + Delivery - Gestão</div><div className="text-xs">{currentUser?.name} ({currentUser?.role})</div></div>
+              <div><button onClick={()=>{ setCurrentUser(null); setActiveTab('login'); showNotification('Logout', 'info'); logActivity('Logout', currentUser?.username); }} className="bg-white bg-opacity-20 px-3 py-2 rounded">Sair</button></div>
+            </div>
+          </div>
+
+          <div className="container mx-auto p-4">
+            <div className="bg-white rounded shadow mb-4 overflow-x-auto">
+              <div className="flex">
+                {tabs.map(tab=>(
+                  <button key={tab.id} onClick={()=>setActiveTab(tab.id)} className={`px-4 py-3 font-semibold ${activeTab===tab.id ? 'bg-orange-600 text-white' : 'text-gray-600 hover:bg-gray-100'}`}>
+                    {tab.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="animate-slide">
+              {activeTab === 'dashboard' && <DashboardTab />}
+              {activeTab === 'products' && <ProductsTab />}
+              {activeTab === 'inventory' && <div className="p-4 bg-white rounded shadow"><h3 className="font-bold">Estoque</h3><div className="small text-gray-600 mt-2">Gerencie ingredientes no painel Produtos/Estoque (edição por unidade/kg disponível).</div></div>}
+              {activeTab === 'sales' && <SalesTab />}
+              {activeTab === 'delivery' && <DeliveryTab />}
+              {activeTab === 'financial' && <FinancialTab />}
+              {activeTab === 'reports' && <ReportsTab />}
+              {activeTab === 'settings' && <SettingsTab />}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.render(<App />, document.getElementById('root'));
+  </script>
+</body>
+</html>
